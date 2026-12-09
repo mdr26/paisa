@@ -1,6 +1,6 @@
-// Paisa — fill these in after creating your Supabase project (see SETUP.md).
-// Leave them empty and Paisa still works on this phone only, with the Paste SMS box.
+// Paisa — connection to your Supabase project (see SETUP.md).
+// The anon key is meant to be public: your tables only open for your signed-in email.
 export const CONFIG = {
-  supabaseUrl: '',      // e.g. 'https://abcdefgh.supabase.co'
-  supabaseAnonKey: '',  // Project Settings → API → anon public key
+  supabaseUrl: 'https://knuaedgldzdktgvshasa.supabase.co',
+  supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtudWFlZGdsZHpka3RndnNoYXNhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY4MDA1OTAsImV4cCI6MjExMjM3NjU5MH0.ML5ZrJIIvePTA-HiUXiPgohIkq9km2TvoH9Ya-eq-U4',
 };
