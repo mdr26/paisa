@@ -37,18 +37,19 @@ export async function currentEmail() {
   return data.session?.user?.email || null;
 }
 
-/** Step 1 of sign-in: email a 6-digit code. */
-export async function sendCode(email) {
+/** Sign in with email + password, all inside the app (no email links: on iPhone they open Safari, which can't see this app's data). */
+export async function signIn(email, password) {
   const sb = await client();
-  const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
+  const { error } = await sb.auth.signInWithPassword({ email, password });
   if (error) throw error;
 }
 
-/** Step 2 of sign-in: type the code. (A code, not a link: links open Safari, which can't see this app's data.) */
-export async function verifyCode(email, token) {
+/** First time only: create the account. Needs "Confirm email" turned off in Supabase. */
+export async function signUp(email, password) {
   const sb = await client();
-  const { error } = await sb.auth.verifyOtp({ email, token: token.trim(), type: 'email' });
+  const { data, error } = await sb.auth.signUp({ email, password });
   if (error) throw error;
+  if (!data.session) throw new Error('Account made, but Supabase wants email confirmation. Turn off "Confirm email" (SETUP.md Step 3) and tap Sign in.');
 }
 
 export async function signOut() {

@@ -6,7 +6,7 @@ import {
   daysBetween, uid, norm, addDays,
 } from './engine.js';
 import { line } from './lines.js';
-import { load, saveLocal, schedulePush, sync, cloudConfigured, currentEmail, sendCode, verifyCode, signOut } from './store.js';
+import { load, saveLocal, schedulePush, sync, cloudConfigured, currentEmail, signIn, signUp, signOut } from './store.js';
 
 // ---------- helpers ----------
 const $ = (s, el = document) => el.querySelector(s);
@@ -339,10 +339,9 @@ async function renderCloud() {
       <div class="btns"><button class="btn" data-act="sync">Sync now</button><button class="btn ghost" data-act="signout">Sign out</button></div>`;
   } else {
     box.innerHTML = `<h2>Backup & sync</h2>
-      <label class="field"><span>Email</span><input id="em" type="email" autocomplete="email" placeholder="you@gmail.com"></label>
-      <button class="btn" data-act="code-send">Send code</button>
-      <label class="field"><span>6-digit code from the email</span><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>
-      <button class="btn pink" data-act="code-verify">Sign in</button>`;
+      <label class="field"><span>Email</span><input id="em" type="email" autocomplete="username" placeholder="you@gmail.com"></label>
+      <label class="field"><span>Password</span><input id="pw" type="password" autocomplete="current-password"></label>
+      <div class="btns"><button class="btn pink" data-act="signin">Sign in</button><button class="btn ghost" data-act="signup">First time? Create account</button></div>`;
   }
 }
 
@@ -621,16 +620,17 @@ const ACTIONS = {
     localStorage.removeItem('paisa.v1');
     location.reload();
   },
-  'code-send': async () => {
-    const email = $('#em').value.trim();
-    if (!email) return toast('Type your email.');
-    try { await sendCode(email); sessionStorage.setItem('paisa.em', email); toast('Code sent. Check your email.'); }
-    catch (e) { toast('Could not send the code: ' + e.message); }
+  signin: async () => {
+    const email = $('#em').value.trim(), pw = $('#pw').value;
+    if (!email || !pw) return toast('Type your email and password.');
+    try { await signIn(email, pw); toast('Signed in.'); await doSync(); renderCloud(); }
+    catch (e) { toast('Sign-in failed: ' + e.message); }
   },
-  'code-verify': async () => {
-    const email = $('#em').value.trim() || sessionStorage.getItem('paisa.em');
-    try { await verifyCode(email, $('#code').value); toast('Signed in.'); await doSync(); renderCloud(); }
-    catch (e) { toast('That code didn\'t work: ' + e.message); }
+  signup: async () => {
+    const email = $('#em').value.trim(), pw = $('#pw').value;
+    if (!email || pw.length < 8) return toast('Type your email and a password of 8+ characters.');
+    try { await signUp(email, pw); toast('Account created and signed in.'); await doSync(); renderCloud(); }
+    catch (e) { toast(e.message); }
   },
   sync: async () => { await doSync(true); renderCloud(); },
   signout: async () => { await signOut(); renderCloud(); },
