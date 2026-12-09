@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2F5DA6">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Paisa">
+  <title>Paisa</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+Chettan+2:wght@600;800&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Loading screen: a kudukka (clay money pot) with a coin dropping in -->
+  <div id="loader" aria-label="Loading Paisa">
+    <div class="pot-wrap">
+      <div class="coin">₹</div>
+      <svg class="pot" viewBox="0 0 120 120" aria-hidden="true">
+        <ellipse cx="60" cy="108" rx="34" ry="6" class="pot-shadow"/>
+        <path class="pot-body" d="M44 30 h32 c0 6 -4 8 -4 10 c20 6 30 22 30 38 c0 20 -18 28 -42 28 s-42 -8 -42 -28 c0 -16 10 -32 30 -38 c0 -2 -4 -4 -4 -10z"/>
+        <rect class="pot-slot" x="50" y="34" width="20" height="4" rx="2"/>
+        <path class="pot-band" d="M22 74 q38 12 76 0"/>
+      </svg>
+    </div>
+    <p class="loader-text">Kudukka thurakkunnu…</p>
+  </div>
+
+  <main id="app" hidden></main>
+
+  <nav id="tabs" hidden>
+    <button data-tab="today" class="on"><span class="ml">ഇന്ന്</span>Today</button>
+    <button data-tab="inbox"><span class="ml">പുതിയത്</span>Inbox<i id="inbox-count"></i></button>
+    <button data-tab="kadam"><span class="ml">കടം</span>Kadam</button>
+    <button data-tab="month"><span class="ml">മാസം</span>Month</button>
+    <button data-tab="more"><span class="ml">ബാക്കി</span>More</button>
+  </nav>
+
+  <div id="sheet-backdrop" hidden></div>
+  <section id="sheet" role="dialog" aria-modal="true" hidden></section>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
