@@ -157,7 +157,8 @@ export function startMonth(state, salaryTxnId) {
   const s = structuredClone(state);
   const sal = s.txns.find((t) => t.id === salaryTxnId);
   if (!sal || s.months.some((m) => m.salaryTxnId === salaryTxnId)) return s;
-  const prev = s.months[s.months.length - 1];
+  const last = s.months[s.months.length - 1];
+  const prev = last && last.kind !== 'balance' ? last : null; // a mid-month balance start only lists what was left, so use the defaults after it
   const base = prev || s.settings.defaults;
   const k = classify(s);
   const firstMove = s.txns.find((t) => t.bank === 'Federal' && t.dir === 'debit' && t.date >= sal.date && k.get(t.id).kind === 'transfer');
@@ -187,7 +188,26 @@ const paidFor = (state, m, field, id) => sum(state.txns.filter((t) => t[field] =
 export function reserved(state, m) {
   return sum(m.fixed, (f) => paidFor(state, m, 'fixedId', f.id) || +f.amount || 0)
     + sum(m.debts, (d) => paidFor(state, m, 'iouId', d.iouId) || +d.amount || 0)
-    + (+m.shock || 0) + (+m.savings || 0);
+    + (+m.shock || 0) + (+m.savings || 0) + (+m.keepFund || 0);
+}
+
+/** Start counting from the money you have right now (mid-month), instead of from the salary.
+ *  Replaces the month that covers `date`. Big payments already paid are left out; money already
+ *  in the shock fund is part of the balance, so it is kept aside (`keepFund`). */
+export function startFromBalance(state, { amount, date }) {
+  const s = structuredClone(state);
+  const cur = currentMonth(s, date);
+  const stillToPay = cur ? cur.fixed.filter((f) => !paidFor(s, cur, 'fixedId', f.id)) : s.settings.defaults.fixed;
+  if (cur) s.months = s.months.filter((m) => m.id !== cur.id);
+  const debts = s.ious.filter((i) => i.dir === 'iOwe' && !i.settled)
+    .map((i) => ({ iouId: i.id, name: s.people.find((p) => p.id === i.personId)?.name || 'Someone', amount: i.amount }));
+  s.months.push({
+    id: uid(), kind: 'balance', salaryTxnId: null, start: date, salary: amount,
+    fixed: stillToPay.map((f) => ({ ...f })), debts, shock: 0, savings: 0,
+    keepFund: Math.max(0, s.shock.balance), moveToIob: 0, confirmed: false,
+  });
+  s.months.sort((a, b) => a.start.localeCompare(b.start));
+  return s;
 }
 
 /** Quick-adds tagged Rent or Home pay that big payment, so they don't count as daily spending. */

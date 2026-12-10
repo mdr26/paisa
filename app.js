@@ -3,7 +3,7 @@ import { splitMessages } from './parse.js';
 import {
   ingest, addManual, classify, startMonth, monthSummary, canAfford, fixedSuggestion, topupWarnings,
   balances, peopleBalances, monthReview, inbox, visitsThisWeek, reserved, currentMonth, monthEnd,
-  daysBetween, uid, norm, addDays, addSalary, linkBigPayments, editTxn, deleteTxn,
+  daysBetween, uid, norm, addDays, addSalary, linkBigPayments, editTxn, deleteTxn, startFromBalance,
 } from './engine.js';
 import { line } from './lines.js';
 import { load, saveLocal, schedulePush, sync, cloudConfigured, currentEmail, signIn, signUp, signOut } from './store.js';
@@ -79,7 +79,7 @@ function viewToday() {
       <section class="panel stack">
         <h2>Start with your salary</h2>
         <p>Enter the salary you got this month. Paisa takes out rent and anything you owe, then works out how much you can spend each day until the next one.</p>
-        <div class="btns"><button class="btn pink" data-act="salary">Salary came</button></div>
+        <div class="btns"><button class="btn pink" data-act="salary">Salary came</button><button class="btn ghost" data-act="balance">Start from my balance</button></div>
       </section>`;
   }
   const seed = today;
@@ -137,6 +137,7 @@ function viewToday() {
       <div class="btns">
         <button class="btn pink" data-act="cash">Add a spend</button>
         <button class="btn" data-act="salary">Salary came</button>
+        <button class="btn ghost" data-act="balance">Start from my balance</button>
         <button class="btn ghost" data-act="shock-use">Use shock fund</button>
       </div>
     </section>
@@ -275,7 +276,8 @@ function viewMonth() {
     <section class="panel">
       <h2>The plan</h2>
       <ul class="list">
-        <li><span>Salary</span><span class="num">${rupee(month.salary)}</span></li>
+        <li><span>${month.kind === 'balance' ? `Balance on ${niceDate(month.start)}` : 'Salary'}</span><span class="num">${rupee(month.salary)}</span></li>
+        ${month.keepFund ? `<li><span>Shock fund money already saved</span><span class="num">${rupee(month.keepFund)}</span></li>` : ''}
         ${rv.fixedActual.map((f) => `<li><span>${esc(f.name)}</span><span class="num">${f.paid ? `${rupee(f.actual)} <span class="muted">paid, guessed ${rupee(f.planned)}</span>` : `${rupee(f.planned)} <span class="muted">guess, not paid yet</span>`}</span></li>`).join('')}
         ${month.debts.map((d) => `<li><span>Debt: ${esc(d.name)}</span><span class="num">${rupee(d.amount)}</span></li>`).join('')}
         <li><span>Shock fund</span><span class="num">${rupee(month.shock)}</span></li>
@@ -504,14 +506,18 @@ function drawSplit() {
   const living = m.salary - reserved(S, m);
   const kinds = { rent: 'Rent', home: 'Money for home', other: 'Other' };
   const paid = (f) => S.txns.filter((t) => t.fixedId === f.id && t.date >= m.start && t.date < monthEnd(S, m)).reduce((a, t) => a + t.amount, 0);
+  const isBal = m.kind === 'balance';
+  const startWord = isBal ? 'Balance' : 'Salary';
   openSheet(`
     ${m.confirmed ? `<h2>This month's plan</h2>
-    <p style="margin-top:6px;color:var(--blue-deep)">Salary <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. Change any guess, add or remove a payment, then save.</p>`
+    <p style="margin-top:6px;color:var(--blue-deep)">${startWord} <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. Change any guess, add or remove a payment, then save.</p>`
+    : isBal ? `<h2>Starting from today</h2>
+    <p style="margin-top:6px;color:var(--blue-deep)">You have <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. Remove anything below that's already paid. Keep only what still has to go out before payday.</p>`
     : `<h2 class="ml">ശമ്പളം വന്നു!</h2>
     <div class="chit">${esc(line('payday', {}, m.id))}</div>
     <p style="margin-top:10px;color:var(--blue-deep)">Salary <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. First take out what's already spoken for.</p>`}
 
-    <h3 style="margin-top:14px;color:var(--blue-deep)">Big payments this month</h3>
+    <h3 style="margin-top:14px;color:var(--blue-deep)">${isBal ? 'Still to pay before payday' : 'Big payments this month'}</h3>
     <p class="muted">Your best guess for each. When you pay it, the real amount replaces the guess. You can change these any time in the month.</p>
     ${m.fixed.map((f, i) => `<div class="plan-item"><div class="plan-row">
       <input value="${esc(f.name)}" data-plan="fixed" data-i="${i}" data-k="name" aria-label="Name">
@@ -527,6 +533,7 @@ function drawSplit() {
       <button class="x" data-act="debt-del" data-i="${i}" aria-label="Not this month">×</button></div>`).join('') : '<p class="muted">None. Add debts in Kadam and they show up here.</p>'}
 
     <h3 style="margin-top:16px;color:var(--blue-deep)">Set aside</h3>
+    ${m.keepFund ? `<p class="muted">Your shock fund already holds ${rupee(m.keepFund)}. That money is part of your balance, so it stays aside. Add more below only if you want to.</p>` : ''}
     <div class="plan-row"><span>Shock fund (bike, phone, medical)</span><input class="num" inputmode="decimal" value="${m.shock}" data-plan="root" data-k="shock" aria-label="Shock fund"><span></span></div>
     <div class="plan-row"><span>Savings</span><input class="num" inputmode="decimal" value="${m.savings}" data-plan="root" data-k="savings" aria-label="Savings"><span></span></div>
 
@@ -555,6 +562,22 @@ const ACTIONS = {
   cash: openCash,
   'shock-use': () => openShockUse(null),
   salary: openSalary,
+  balance: () => openSheet(`
+    <h2>Start from my balance</h2>
+    <p class="muted" style="margin:6px 0 10px">For starting mid-month. Paisa forgets what you spent before today (it's already gone from your balance) and plans from what you have now until payday.</p>
+    <div class="stack">
+      <label class="field"><span>All the money you have right now: Federal + IOB + cash</span><input id="bal-amt" class="amount-in num" inputmode="decimal" placeholder="₹ total"></label>
+      <div class="btns"><button class="btn pink" data-act="balance-go">Plan the rest of the month</button><button class="btn ghost" data-act="close">Cancel</button></div>
+    </div>`),
+  'balance-go': () => {
+    const amount = numIn('#bal-amt');
+    if (!(amount >= 0) || $('#bal-amt').value.trim() === '') return toast('Type the total you have right now.');
+    const s = startFromBalance(S, { amount, date: todayStr() });
+    const id = s.months.find((m) => m.start === todayStr() && m.kind === 'balance').id;
+    closeSheet();
+    commit(s);
+    openPaydaySheet(id);
+  },
   'salary-go': () => {
     const amount = numIn('#sal-amt');
     const date = $('#sal-date').value;
@@ -668,7 +691,7 @@ const ACTIONS = {
       const addShock = !s.months[i].shockAdded ? draft.shock : draft.shock - (s.months[i].shockAddedAmount || 0);
       s.months[i] = { ...draft, confirmed: true, shockAdded: true, shockAddedAmount: draft.shock };
       s.shock.balance += addShock;
-      s.settings.defaults = { fixed: draft.fixed.map((f) => ({ ...f })), shock: draft.shock, savings: draft.savings };
+      if (draft.kind !== 'balance') s.settings.defaults = { fixed: draft.fixed.map((f) => ({ ...f })), shock: draft.shock, savings: draft.savings };
     });
     closeSheet();
     tab = 'today';
@@ -754,7 +777,7 @@ async function exportExcel(month) {
   const X = window.XLSX;
   const rv = monthReview(S, month);
   const living = month.salary - reserved(S, month);
-  const plan = [['Item', 'Guess', 'Paid'], ['Salary', month.salary, month.salary],
+  const plan = [['Item', 'Guess', 'Paid'], [month.kind === 'balance' ? 'Balance on ' + month.start : 'Salary', month.salary, month.salary],
     ...rv.fixedActual.map((f) => [f.name, f.planned, f.actual]),
     ...month.debts.map((d) => ['Debt: ' + d.name, d.amount, '']),
     ['Shock fund', month.shock, ''], ['Savings', month.savings, ''], ['To live on', living, '']];
