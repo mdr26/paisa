@@ -153,6 +153,9 @@ details.more-acts summary { color: var(--blue); font-weight: 600; font-size: 14p
 .list { list-style: none; padding: 0; }
 .list li { display: flex; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); color: var(--blue-deep); }
 .list li:last-child { border-bottom: 0; }
+.entry { all: unset; box-sizing: border-box; display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; cursor: pointer; min-height: 44px; color: var(--blue-deep); }
+.entry:focus-visible { outline: 3px solid var(--pink); outline-offset: 2px; border-radius: 8px; }
+.entry .num { font-weight: 800; white-space: nowrap; }
 .bar { height: 8px; background: var(--mint-pale); border-radius: 4px; margin-top: 4px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: var(--blue); border-radius: 4px; }
 .bar i.over { background: var(--pink); }

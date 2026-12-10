@@ -206,6 +206,48 @@ export function linkBigPayments(state) {
   return s;
 }
 
+// ---------- fixing mistakes ----------
+/** Change an entry's amount, category or date, keeping everything that depends on it in step. */
+export function editTxn(state, id, { amount, category, date } = {}) {
+  let s = structuredClone(state);
+  const t = s.txns.find((x) => x.id === id);
+  if (!t) return state;
+  if (Number.isFinite(amount) && amount > 0 && amount !== t.amount) {
+    if (t.kind === 'shock') {
+      s.shock.balance += t.amount - amount;
+      for (const l of s.shock.log) if (l.txnId === id) l.amount = amount;
+    }
+    if (t.kind === 'salary') for (const m of s.months) if (m.salaryTxnId === id) m.salary = amount;
+    if (t.kind === 'lend') for (const i of s.ious) if (i.txnId === id) i.amount = amount;
+    t.amount = amount;
+  }
+  if (date && t.kind !== 'salary') t.date = date;
+  if (category !== undefined && category !== t.category) {
+    t.category = category;
+    if (t.kind === 'fixed') { delete t.kind; delete t.fixedId; } // re-linked below if it's Rent or Home
+    s = linkBigPayments(s);
+  }
+  s.txns.sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  return s;
+}
+
+/** Remove an entry and undo its side effects (debts re-opened, lends removed, shock fund refunded). Salary can't be deleted. */
+export function deleteTxn(state, id) {
+  const t = state.txns.find((x) => x.id === id);
+  if (!t || t.kind === 'salary') return state;
+  const s = structuredClone(state);
+  s.txns = s.txns.filter((x) => x.id !== id);
+  if (t.kind === 'lend') s.ious = s.ious.filter((i) => i.txnId !== id);
+  if ((t.kind === 'debt' || t.kind === 'repaid') && t.iouId) {
+    const i = s.ious.find((i) => i.id === t.iouId);
+    if (i) { i.settled = false; delete i.settledDate; }
+  }
+  const refunds = s.shock.log.filter((l) => l.txnId === id);
+  s.shock.balance += sum(refunds, (l) => l.amount);
+  s.shock.log = s.shock.log.filter((l) => l.txnId !== id);
+  return s;
+}
+
 /** How much a txn takes out of (or puts back into) the living money. */
 function livingEffect(info, t) {
   if (info.kind === 'spend' || info.kind === 'lend') return t.amount;

@@ -3,7 +3,7 @@ import { splitMessages } from './parse.js';
 import {
   ingest, addManual, classify, startMonth, monthSummary, canAfford, fixedSuggestion, topupWarnings,
   balances, peopleBalances, monthReview, inbox, visitsThisWeek, reserved, currentMonth, monthEnd,
-  daysBetween, uid, norm, addDays, addSalary, linkBigPayments,
+  daysBetween, uid, norm, addDays, addSalary, linkBigPayments, editTxn, deleteTxn,
 } from './engine.js';
 import { line } from './lines.js';
 import { load, saveLocal, schedulePush, sync, cloudConfigured, currentEmail, signIn, signUp, signOut } from './store.js';
@@ -243,6 +243,14 @@ function viewKadam() {
 
 // ---------- Month ----------
 let monthIdx = null;
+let showAllEntries = false;
+const KIND_LABEL = { debt: 'Paid back a debt', lend: 'Lent', repaid: 'Paid back to you', shock: 'From shock fund',
+  ignore: 'Ignored', transfer: 'Moved between your accounts', income: 'Money in', salary: 'Salary' };
+function entryLabel(t, info, month) {
+  if (info.kind === 'fixed') return month.fixed.find((f) => f.id === t.fixedId)?.name || 'Big payment';
+  if (info.kind === 'spend') return info.category || 'Not tagged yet';
+  return KIND_LABEL[info.kind] || info.kind;
+}
 function viewMonth() {
   if (!S.months.length) return `<h1 class="screen-title">മാസം</h1><div class="chit">Salary vannittu kaanaam. Month review starts from your first payday.</div>`;
   const today = todayStr();
@@ -280,6 +288,23 @@ function viewMonth() {
     <section class="panel">
       <h2>Where it went</h2>
       ${cats.length ? cats.map(([c, v]) => `<div class="cat"><div class="row between"><span>${esc(c)}</span><span class="num">${rupee(v)}</span></div><div class="bar"><i style="width:${(v / maxCat) * 100}%"></i></div></div>`).join('') : '<p class="muted">No spends yet.</p>'}
+    </section>
+
+    <section class="panel">
+      <h2>Entries this month</h2>
+      <p class="muted">Tap one to fix the amount, category or date, or to delete it.</p>
+      ${(() => {
+        const list = [...rv.txns].reverse();
+        const shown = showAllEntries ? list : list.slice(0, 15);
+        return list.length ? `<ul class="list">${shown.map((t) => {
+          const info = rv.kinds.get(t.id);
+          return `<li><button class="entry" data-act="entry" data-id="${t.id}">
+            <span><strong>${esc(t.bank === 'Quick' ? entryLabel(t, info, month) : displayPayee(t.payee))}</strong><br>
+            <span class="muted">${niceDate(t.date)}${t.time ? ', ' + t.time : ''}${t.bank === 'Quick' ? '' : ', ' + esc(entryLabel(t, info, month))}</span></span>
+            <span class="num">${t.dir === 'credit' ? '+' : ''}${rupee(t.amount)}</span></button></li>`;
+        }).join('')}</ul>
+        ${list.length > shown.length ? `<button class="link" data-act="entries-all">Show all ${list.length}</button>` : ''}` : '<p class="muted">Nothing logged yet.</p>';
+      })()}
     </section>
 
     <section class="panel">
@@ -361,6 +386,32 @@ function openSheet(html) {
 function closeSheet() {
   $('#sheet').hidden = true;
   $('#sheet-backdrop').hidden = true;
+}
+
+const currentMonthOf = (t) => S.months.find((m) => t.date >= m.start && t.date < monthEnd(S, m));
+function openEntry(id) {
+  const t = S.txns.find((x) => x.id === id);
+  if (!t) return;
+  const info = classify(S).get(t.id);
+  const isSalary = info.kind === 'salary';
+  const canTag = t.dir === 'debit' && ['spend', 'fixed'].includes(info.kind);
+  const cats = [...S.settings.categories, 'Rent', 'Home'];
+  const itemKind = info.kind === 'fixed' ? currentMonthOf(t)?.fixed.find((f) => f.id === t.fixedId)?.kind : null;
+  const cur = info.kind === 'fixed' ? (t.category || { rent: 'Rent', home: 'Home' }[itemKind] || '') : (info.category || '');
+  openSheet(`
+    <h2>${esc(t.bank === 'Quick' ? 'Quick-add entry' : displayPayee(t.payee))}</h2>
+    <div class="stack" style="margin-top:10px">
+      <label class="field"><span>Amount</span><input id="en-amt" class="amount-in num" inputmode="decimal" value="${t.amount}"></label>
+      ${canTag ? `<label class="field"><span>What for</span><select id="en-cat" data-was="${esc(cur)}">
+        ${cur ? '' : '<option value="">Not tagged yet</option>'}
+        ${cats.map((c) => `<option ${c === cur ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+        <p class="muted">Rent and Home pay this month's big payment instead of counting as daily spending.</p>` : ''}
+      ${isSalary ? '<p class="muted">Salary can\'t be deleted. If the amount was wrong, fix it here and the month\'s plan updates.</p>'
+        : `<label class="field"><span>Day</span><input id="en-date" type="date" value="${t.date}"></label>`}
+      <div class="btns"><button class="btn pink" data-act="entry-save" data-id="${t.id}">Save</button>
+        ${isSalary ? '' : `<button class="btn ghost" data-act="entry-del" data-id="${t.id}">Delete</button>`}
+        <button class="btn ghost" data-act="close">Cancel</button></div>
+    </div>`);
 }
 
 function openPaste() {
@@ -664,6 +715,23 @@ const ACTIONS = {
   sync: async () => { await doSync(true); renderCloud(); },
   signout: async () => { await signOut(); renderCloud(); },
   excel: (el) => exportExcel(S.months.find((m) => m.id === el.dataset.id)),
+  'entries-all': () => { showAllEntries = true; render(); },
+  entry: (el) => openEntry(el.dataset.id),
+  'entry-save': (el) => {
+    const t = S.txns.find((x) => x.id === el.dataset.id);
+    const amount = numIn('#en-amt');
+    if (!(amount > 0)) return toast('Type an amount above zero.');
+    const changes = { amount };
+    if ($('#en-date')) changes.date = $('#en-date').value || t.date;
+    if ($('#en-cat') && $('#en-cat').value !== $('#en-cat').dataset.was) changes.category = $('#en-cat').value;
+    closeSheet();
+    commit(editTxn(S, t.id, changes), 'Fixed.');
+  },
+  'entry-del': (el) => {
+    if (el.dataset.sure !== 'yes') { el.dataset.sure = 'yes'; el.textContent = 'Tap again to delete'; return; }
+    closeSheet();
+    commit(deleteTxn(S, el.dataset.id), 'Deleted. Today\'s number has been updated.');
+  },
 };
 
 function download(blob, name) {
