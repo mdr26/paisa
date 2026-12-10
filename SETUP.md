@@ -31,32 +31,51 @@ At this point Paisa already works on its own. You can paste SMS by hand. The ste
 
 ---
 
-## Step 3: Make sign-in send a code, not a link
+## Step 3: Connect the app and turn on password sign-in
 
-On iPhone, a sign-in *link* opens Safari, and Safari can't see the home-screen app's data. So Paisa signs in with a **6-digit code** instead.
+Paisa signs in with **email + password inside the app**. No email links, because on iPhone a link opens Safari, which can't see the home-screen app's data.
 
-1. Supabase → **Authentication → Email Templates → Magic Link**.
-2. Replace the body with:
-   ```
-   <h2>Paisa code</h2>
-   <p>Your code: <strong>{{ .Token }}</strong></p>
-   ```
-3. Save.
-4. Supabase → **Project Settings → API**. Copy the **Project URL** and the **anon public** key.
-5. In your GitHub repo, edit `config.js` and paste both values in:
-   ```js
-   supabaseUrl: 'https://xxxx.supabase.co',
-   supabaseAnonKey: 'eyJ...',
-   ```
-   Commit, and wait a minute for Pages to update.
-6. In Paisa → **More → Backup & sync** → enter your email → **Send code** → type the 6-digit code from your email.
-7. Once you're signed in: Supabase → **Authentication → Sign In / Providers** → turn off **Allow new users to sign up**. Nobody else can create an account on your project after this.
+1. Supabase → **Authentication → Sign In / Providers → Email**. Turn **off** "Confirm email" → **Save**.
+2. Supabase → **Project Settings → API Keys → Legacy API keys** tab. Copy the **anon public** key (starts with `eyJ`).
+3. In your GitHub repo, edit `config.js` and fill in the Project URL and that key. Commit, and wait a minute.
+4. In Paisa → **More → Backup & sync** → type your email and a password → **First time? Create account**.
+5. Once you're signed in: Supabase → **Authentication → Sign In / Providers** → turn off **Allow new users to sign up**. Nobody else can make an account on your project after this.
 
-**Check:** Paisa → More shows "Signed in as …".
+**Check:** Paisa → More shows "Signed in as …". Next time, use **Sign in**.
 
 ---
 
-## Step 4: The iPhone Shortcut (automatic SMS capture)
+## Step 4: The "I just paid" button (quick-add)
+
+One tap after paying: type the amount, pick what it was for, done. It goes to the same Supabase inbox, and Paisa picks it up next time you open it.
+
+**First, switch off the SMS automation** if you made one: Shortcuts → **Automation** → swipe left on "When I get a message containing ebited" → **Delete**. If a bank SMS ever arrives while it's on, that spend would be counted twice (once from the SMS, once from your quick-add).
+
+1. **Shortcuts** app → **Shortcuts** tab → **+**. Tap the name at the top and call it `Paisa spend`.
+2. Add **Ask for Input**. Tap "Text" and change it to **Number**. Tap "Prompt" and type `How much? ₹`.
+3. Add **List**. Make 11 items: `Food`, `Petrol`, `Travel`, `Shopping`, `Outing`, `Recharge`, `People`, `Health`, `Other`, `Rent`, `Home`.
+   - **Rent** and **Home** are special: they pay that month's big payment, so the real amount replaces your guess instead of eating your daily money.
+4. Add **Choose from List**. It picks up the List automatically. Set the prompt to `What for?`.
+5. Add **Format Date**. Set Date to **Current Date** and Date Format to **Custom**, then type `yyyy-MM-dd HH:mm:ss` as the format.
+6. Add **Text** and build exactly this line, with no spaces, inserting each variable from the bar above the keyboard:
+   `PAISA|`**Provided Input**`|`**Chosen Item**`|`**Formatted Date**
+7. Add **Get Contents of URL**:
+   - URL: `https://knuaedgldzdktgvshasa.supabase.co/rest/v1/sms_inbox`
+   - Method: **POST**
+   - Headers (4): `apikey` = your anon key · `Authorization` = `Bearer ` + your anon key · `Content-Type` = `application/json` · `Prefer` = `return=minimal`
+   - Request Body: **JSON**, two Text fields: `body` = the **Text** variable from step 6 · `secret` = your secret
+8. Add **Show Notification** → `Logged in Paisa`.
+9. Tap **Done**.
+
+**Make it one tap:** Settings → **Accessibility → Touch → Back Tap → Double Tap** → choose **Paisa spend**. Now double-tap the back of the phone after any payment.
+
+**Check:** run it, enter ₹1 and choose Other. Supabase → **sms_inbox** shows a row like `PAISA|1|Other|2026-12-10 10:45:12`. Open Paisa and the ₹1 shows up as spent today.
+
+---
+
+## Optional: automatic SMS capture
+
+Only useful if your bank SMS arrive reliably. Same idea as Step 4, but the iPhone sends each bank SMS on its own.
 
 You'll make **two** automations: one for "debited" and one for "credited". They are identical apart from that word.
 
@@ -94,12 +113,12 @@ You'll make **two** automations: one for "debited" and one for "credited". They 
 
 ## Step 5: First run in Paisa
 
-1. **More → Settings:** check the salary threshold (₹20,000), payday (1st) and your name as it appears in UPI (`MOHAMMED R`). Paisa uses that name to recognise your own Federal ↔ IOB moves.
-2. **More → IOB opening balance:** enter what IOB shows right now. IOB SMS don't include a balance, so Paisa counts from here.
-3. **Paste this month's SMS** (salary, the ₹20,000 move and your spends so far). Paisa spots the salary and opens the **payday split**.
-4. Fill in rent, home and petrol. Your friend's ₹6,000 is pulled in from **Kadam** if you add it there first. Choose a shock fund amount and confirm.
+1. **Kadam:** add anything you owe, like your friend's ₹6,000. It gets set aside on payday.
+2. **Today → Salary came:** enter the amount and the day it arrived. The payday plan opens.
+3. The plan only holds **rent** (plus debts, shock fund and savings if you want them). Home money and petrol are logged as spends whenever they happen, so the daily number adjusts on that day. Tap **Lock the plan**.
+4. Log what you've already spent this month with **Add a spend** (or the Back Tap button), choosing the right day's category.
 
-**Check:** the home screen shows **ഇന്നത്തെ പൈസ** with today's number, and the day strip runs to 31 Dec.
+**Check:** the home screen shows **ഇന്നത്തെ പൈസ** with today's number, and the day strip runs to the next payday.
 
 ---
 

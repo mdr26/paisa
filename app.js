@@ -2,8 +2,8 @@
 import { splitMessages } from './parse.js';
 import {
   ingest, addManual, classify, startMonth, monthSummary, canAfford, fixedSuggestion, topupWarnings,
-  balances, peopleBalances, monthReview, inbox, visitsThisWeek, sumPlanned, currentMonth, monthEnd,
-  daysBetween, uid, norm, addDays,
+  balances, peopleBalances, monthReview, inbox, visitsThisWeek, reserved, currentMonth, monthEnd,
+  daysBetween, uid, norm, addDays, addSalary, linkBigPayments,
 } from './engine.js';
 import { line } from './lines.js';
 import { load, saveLocal, schedulePush, sync, cloudConfigured, currentEmail, signIn, signUp, signOut } from './store.js';
@@ -43,6 +43,7 @@ const displayPayee = (p) => S.payees[norm(p)]?.name || S.payees[p]?.name || p ||
 
 // ---------- after new SMS arrive ----------
 function afterIngest(next, added) {
+  next = linkBigPayments(next); // quick-adds tagged Rent / Home pay those big payments
   // open a month for any new salary credit
   const k = classify(next);
   const salaries = next.txns.filter((t) => k.get(t.id).kind === 'salary' && !next.months.some((m) => m.salaryTxnId === t.id));
@@ -74,12 +75,11 @@ function viewToday() {
   if (!m) {
     return `
       <div class="hero"><h1>ഇന്നത്തെ പൈസ</h1></div>
-      <div class="chit">Namaskaaram! Salary SMS kittiyaal njaan kanakku thudangaam.</div>
+      <div class="chit">Namaskaaram! Salary vannal paranjaal mathi, njaan kanakku thudangaam.</div>
       <section class="panel stack">
-        <h2>Start with your salary SMS</h2>
-        <p>Paste this month's bank messages: the salary credit, any moves to IOB, and spends so far. Paisa finds the salary and helps you plan the month from it.</p>
-        <div class="btns"><button class="btn pink" data-act="paste">Paste SMS</button></div>
-        ${S.months.length ? '' : '<p class="muted">If the iPhone Shortcut is set up, new SMS also arrive here on their own.</p>'}
+        <h2>Start with your salary</h2>
+        <p>Enter the salary you got this month. Paisa takes out rent and anything you owe, then works out how much you can spend each day until the next one.</p>
+        <div class="btns"><button class="btn pink" data-act="salary">Salary came</button></div>
       </section>`;
   }
   const seed = today;
@@ -89,6 +89,10 @@ function viewToday() {
   else if (neg) talk = line('over', {}, seed);
   else talk = line('under', { n: Math.round(m.safeToday) }, seed);
   if (m.month.start === today) talk = line('payday', {}, seed);
+  const k = classify(S);
+  if (S.txns.some((t) => t.date === today && t.dir === 'debit' && k.get(t.id).category === 'Health')) {
+    talk = neg ? 'Some of today\'s money went on health costs. The days ahead have been adjusted.' : talk;
+  }
 
   const r = m.runway;
   const runwayText = r.short
@@ -131,18 +135,19 @@ function viewToday() {
 
     <section class="panel">
       <div class="btns">
-        <button class="btn pink" data-act="paste">Paste SMS</button>
-        <button class="btn" data-act="cash">Add cash spend</button>
+        <button class="btn pink" data-act="cash">Add a spend</button>
+        <button class="btn" data-act="salary">Salary came</button>
         <button class="btn ghost" data-act="shock-use">Use shock fund</button>
       </div>
     </section>
 
     <section class="panel">
-      <h2>Bank balances</h2>
+      <h2>Set aside</h2>
       <ul class="list">
-        <li><span>Federal</span><span class="num">${bal.federal ? `${rupee(bal.federal.amount)} <span class="muted">on ${niceDate(bal.federal.date)}</span>` : '<span class="muted">waiting for an SMS</span>'}</span></li>
-        <li><span>IOB</span><span class="num">${bal.iob != null ? rupee(bal.iob) + ' <span class="muted">worked out</span>' : '<button class="link" data-go="more">Set opening balance</button>'}</span></li>
+        ${bal.federal ? `<li><span>Federal</span><span class="num">${rupee(bal.federal.amount)} <span class="muted">on ${niceDate(bal.federal.date)}</span></span></li>` : ''}
+        ${bal.iob != null ? `<li><span>IOB</span><span class="num">${rupee(bal.iob)} <span class="muted">worked out</span></span></li>` : ''}
         <li><span>Shock fund</span><span class="num">${rupee(S.shock.balance)}</span></li>
+        <li><span>Savings this month</span><span class="num">${rupee(m.month.savings)}</span></li>
       </ul>
     </section>
     ${S.unread.length ? `<p class="screen-sub" style="margin-top:12px">${S.unread.length} message${S.unread.length > 1 ? 's' : ''} Paisa couldn't read. <button class="link" style="color:var(--mint)" data-go="inbox">See them</button></p>` : ''}
@@ -177,7 +182,7 @@ function viewInbox() {
           <button class="btn small ghost" data-act="lend" data-id="${t.id}">I lent this</button>
           <button class="btn small ghost" data-act="repay" data-id="${t.id}">Paying back a debt</button>
           <button class="btn small ghost" data-act="shock" data-id="${t.id}">Take from shock fund</button>
-          ${month ? `<button class="btn small ghost" data-act="fixedpick" data-id="${t.id}">A fixed cost</button>` : ''}
+          ${month ? `<button class="btn small ghost" data-act="fixedpick" data-id="${t.id}">A big payment (rent, home…)</button>` : ''}
           <button class="btn small ghost" data-act="ignore" data-id="${t.id}">Ignore</button>
         </div>
       </details>
@@ -247,7 +252,7 @@ function viewMonth() {
   const rv = monthReview(S, month);
   const sm = monthSummary(S, today < end ? today : addDays(end, -1));
   const ended = today >= end;
-  const living = month.salary - sumPlanned(month);
+  const living = month.salary - reserved(S, month);
   const cats = Object.entries(rv.byCat).sort((a, b) => b[1] - a[1]);
   const maxCat = Math.max(1, ...cats.map((c) => c[1]));
   const warns = topupWarnings(S, month);
@@ -263,13 +268,13 @@ function viewMonth() {
       <h2>The plan</h2>
       <ul class="list">
         <li><span>Salary</span><span class="num">${rupee(month.salary)}</span></li>
-        ${rv.fixedActual.map((f) => `<li><span>${esc(f.name)} ${f.paid ? '' : '<span class="muted">(not paid yet)</span>'}</span><span class="num">${rupee(f.actual)} <span class="muted">of ${rupee(f.planned)}</span></span></li>`).join('')}
+        ${rv.fixedActual.map((f) => `<li><span>${esc(f.name)}</span><span class="num">${f.paid ? `${rupee(f.actual)} <span class="muted">paid, guessed ${rupee(f.planned)}</span>` : `${rupee(f.planned)} <span class="muted">guess, not paid yet</span>`}</span></li>`).join('')}
         ${month.debts.map((d) => `<li><span>Debt: ${esc(d.name)}</span><span class="num">${rupee(d.amount)}</span></li>`).join('')}
         <li><span>Shock fund</span><span class="num">${rupee(month.shock)}</span></li>
         <li><span>Savings</span><span class="num">${rupee(month.savings)}</span></li>
         <li><strong>To live on</strong><strong class="num">${rupee(living)}</strong></li>
       </ul>
-      <button class="btn small ghost" data-act="split" data-id="${month.id}" style="margin-top:8px">Edit payday plan</button>
+      <button class="btn small ghost" data-act="split" data-id="${month.id}" style="margin-top:8px">Change the plan</button>
     </section>
 
     <section class="panel">
@@ -368,12 +373,22 @@ function openPaste() {
 
 function openCash() {
   openSheet(`
-    <h2>Add cash spend</h2>
+    <h2>Add a spend</h2>
     <div class="stack" style="margin-top:10px">
       <input id="cash-amt" class="amount-in num" inputmode="decimal" placeholder="₹ amount">
       <select id="cash-cat">${S.settings.categories.map((c) => `<option>${esc(c)}</option>`).join('')}</select>
       <input id="cash-note" placeholder="What was it? (optional)">
       <div class="btns"><button class="btn pink" data-act="cash-go">Add</button><button class="btn ghost" data-act="close">Cancel</button></div>
+    </div>`);
+}
+
+function openSalary() {
+  openSheet(`
+    <h2 class="ml">ശമ്പളം വന്നു!</h2>
+    <div class="stack" style="margin-top:10px">
+      <label class="field"><span>How much came in</span><input id="sal-amt" class="amount-in num" inputmode="decimal" placeholder="₹ salary"></label>
+      <label class="field"><span>On which day</span><input id="sal-date" type="date" value="${todayStr()}"></label>
+      <div class="btns"><button class="btn pink" data-act="salary-go">Plan the month</button><button class="btn ghost" data-act="close">Cancel</button></div>
     </div>`);
 }
 
@@ -414,8 +429,8 @@ function openPersonPick(kind, txnId) {
 function openFixedPick(txnId) {
   const month = currentMonth(S, todayStr());
   openSheet(`
-    <h2>Which fixed cost?</h2>
-    <ul class="list" style="margin-top:8px">${month.fixed.filter((f) => f.kind !== 'petrol').map((f) => `<li><span>${esc(f.name)} <span class="muted">${rupee(f.amount)}</span></span>
+    <h2>Which big payment?</h2>
+    <ul class="list" style="margin-top:8px">${month.fixed.map((f) => `<li><span>${esc(f.name)} <span class="muted">${rupee(f.amount)}</span></span>
       <button class="btn small pink" data-act="sug" data-type="fixed" data-ref="${f.id}" data-id="${txnId}">This one</button></li>`).join('')}</ul>
     <button class="btn ghost" data-act="close" style="margin-top:12px">Cancel</button>`);
 }
@@ -435,20 +450,25 @@ function openPaydaySheet(monthId) {
 function drawSplit() {
   const m = draft;
   const days = daysBetween(m.start, monthEnd(S, m));
-  const living = m.salary - sumPlanned(m);
-  const kinds = { rent: 'Rent', home: 'Home', petrol: 'Petrol', other: 'Other' };
+  const living = m.salary - reserved(S, m);
+  const kinds = { rent: 'Rent', home: 'Money for home', other: 'Other' };
+  const paid = (f) => S.txns.filter((t) => t.fixedId === f.id && t.date >= m.start && t.date < monthEnd(S, m)).reduce((a, t) => a + t.amount, 0);
   openSheet(`
-    <h2 class="ml">ശമ്പളം വന്നു!</h2>
+    ${m.confirmed ? `<h2>This month's plan</h2>
+    <p style="margin-top:6px;color:var(--blue-deep)">Salary <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. Change any guess, add or remove a payment, then save.</p>`
+    : `<h2 class="ml">ശമ്പളം വന്നു!</h2>
     <div class="chit">${esc(line('payday', {}, m.id))}</div>
-    <p style="margin-top:10px;color:var(--blue-deep)">Salary <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. First take out what's already spoken for.</p>
+    <p style="margin-top:10px;color:var(--blue-deep)">Salary <strong class="num">${rupee(m.salary)}</strong> on ${niceDate(m.start)}. First take out what's already spoken for.</p>`}
 
-    <h3 style="margin-top:14px;color:var(--blue-deep)">Fixed costs</h3>
+    <h3 style="margin-top:14px;color:var(--blue-deep)">Big payments this month</h3>
+    <p class="muted">Your best guess for each. When you pay it, the real amount replaces the guess. You can change these any time in the month.</p>
     ${m.fixed.map((f, i) => `<div class="plan-item"><div class="plan-row">
       <input value="${esc(f.name)}" data-plan="fixed" data-i="${i}" data-k="name" aria-label="Name">
       <input class="num" inputmode="decimal" value="${f.amount}" data-plan="fixed" data-i="${i}" data-k="amount" aria-label="${esc(f.name)} amount">
       <button class="x" data-act="plan-del" data-i="${i}" aria-label="Remove ${esc(f.name)}">×</button></div>
-      <select data-plan="fixed" data-i="${i}" data-k="kind" aria-label="Type of cost">${Object.entries(kinds).map(([k, v]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${v}${k === 'petrol' ? ' (spent bit by bit)' : ''}</option>`).join('')}</select></div>`).join('')}
-    <button class="link" data-act="plan-add" style="margin-top:10px;display:block">+ Add a fixed cost</button>
+      <div class="row"><select data-plan="fixed" data-i="${i}" data-k="kind" aria-label="Type of payment">${Object.entries(kinds).map(([k, v]) => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      ${paid(f) ? `<span class="muted">paid ${rupee(paid(f))} so far, this counts instead of the guess</span>` : ''}</div></div>`).join('')}
+    <button class="link" data-act="plan-add" style="margin-top:10px;display:block">+ Add a big payment</button>
 
     <h3 style="margin-top:16px;color:var(--blue-deep)">Debts to clear</h3>
     ${m.debts.length ? m.debts.map((d, i) => `<div class="plan-row"><span>${esc(d.name)}</span>
@@ -458,15 +478,13 @@ function drawSplit() {
     <h3 style="margin-top:16px;color:var(--blue-deep)">Set aside</h3>
     <div class="plan-row"><span>Shock fund (bike, phone, medical)</span><input class="num" inputmode="decimal" value="${m.shock}" data-plan="root" data-k="shock" aria-label="Shock fund"><span></span></div>
     <div class="plan-row"><span>Savings</span><input class="num" inputmode="decimal" value="${m.savings}" data-plan="root" data-k="savings" aria-label="Savings"><span></span></div>
-    <div class="plan-row"><span>Total to move to IOB this month</span><input class="num" inputmode="decimal" value="${m.moveToIob}" data-plan="root" data-k="moveToIob" aria-label="Move to IOB"><span></span></div>
-    <p class="muted">Any Federal → IOB move beyond this gets flagged as borrowed from later.</p>
 
     <div class="live" id="live"><span>To live on</span><br><strong class="num">${rupee(living)}</strong> <span>= about ${rupee(living / days)} a day for ${days} days</span></div>
-    <div class="btns" style="margin-top:14px"><button class="btn pink wide" data-act="split-save">Lock the plan</button></div>`);
+    <div class="btns" style="margin-top:14px"><button class="btn pink wide" data-act="split-save">${m.confirmed ? 'Save the plan' : 'Lock the plan'}</button></div>`);
 }
 function updateLive() {
   const days = daysBetween(draft.start, monthEnd(S, draft));
-  const living = draft.salary - sumPlanned(draft);
+  const living = draft.salary - reserved(S, draft);
   $('#live').innerHTML = `<span>To live on</span><br><strong class="num">${rupee(living)}</strong> <span>= about ${rupee(living / days)} a day for ${days} days</span>`;
 }
 
@@ -485,6 +503,17 @@ const ACTIONS = {
   paste: openPaste,
   cash: openCash,
   'shock-use': () => openShockUse(null),
+  salary: openSalary,
+  'salary-go': () => {
+    const amount = numIn('#sal-amt');
+    const date = $('#sal-date').value;
+    if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return toast('Type the salary amount and pick the day.');
+    if (S.months.some((m) => m.start === date)) return toast('There is already a month starting that day. Edit it from the Month tab.');
+    const s = addSalary(S, { amount, date });
+    closeSheet();
+    commit(s);
+    openPaydaySheet(s.months.at(-1).id);
+  },
   'paste-go': () => {
     const texts = splitMessages($('#paste-box').value);
     if (!texts.length) return toast('Paste at least one message first.');
@@ -522,7 +551,7 @@ const ACTIONS = {
       else { t.kind = 'debt'; t.iouId = el.dataset.ref; const i = s.ious.find((i) => i.id === el.dataset.ref); if (i) { i.settled = true; i.settledDate = t.date; } }
     });
     closeSheet();
-    commit(s, el.dataset.type === 'debt' ? line('payback', {}, el.dataset.id) : 'Ticked off the plan.');
+    commit(s, el.dataset.type === 'debt' ? line('payback', {}, el.dataset.id) : 'Done. The real amount now counts instead of your guess.');
   },
   fixedpick: (el) => openFixedPick(el.dataset.id),
   lend: (el) => openPersonPick('lend', el.dataset.id),
@@ -579,7 +608,7 @@ const ACTIONS = {
   },
   settle: (el) => commit(edit((s) => { const i = s.ious.find((i) => i.id === el.dataset.id); i.settled = true; i.settledDate = todayStr(); }), line('payback', {}, el.dataset.id)),
   split: (el) => openPaydaySheet(el.dataset.id),
-  'plan-add': () => { draft.fixed.push({ id: uid(), name: 'New cost', amount: 0, kind: 'other' }); drawSplit(); },
+  'plan-add': () => { draft.fixed.push({ id: uid(), name: 'New payment', amount: 0, kind: 'other' }); drawSplit(); },
   'plan-del': (el) => { draft.fixed.splice(+el.dataset.i, 1); drawSplit(); },
   'debt-del': (el) => { draft.debts.splice(+el.dataset.i, 1); drawSplit(); },
   'split-save': () => {
@@ -656,8 +685,8 @@ async function exportExcel(month) {
   } catch { return toast('Excel export needs internet the first time.'); }
   const X = window.XLSX;
   const rv = monthReview(S, month);
-  const living = month.salary - sumPlanned(month);
-  const plan = [['Item', 'Planned', 'Actual'], ['Salary', month.salary, month.salary],
+  const living = month.salary - reserved(S, month);
+  const plan = [['Item', 'Guess', 'Paid'], ['Salary', month.salary, month.salary],
     ...rv.fixedActual.map((f) => [f.name, f.planned, f.actual]),
     ...month.debts.map((d) => ['Debt: ' + d.name, d.amount, '']),
     ['Shock fund', month.shock, ''], ['Savings', month.savings, ''], ['To live on', living, '']];
