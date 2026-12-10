@@ -16,20 +16,23 @@ const minutes = (t) => (t.time ? D(t.date).getTime() / 60000 + +t.time.slice(0, 
 
 // ---------- state ----------
 export const DEFAULT_CATEGORIES = ['Food', 'Petrol', 'Travel', 'Shopping', 'Outing', 'Recharge', 'People', 'Health', 'Other'];
+// Quick-add categories that pay a big payment instead of counting as daily spending.
+export const BIG_KINDS = { Rent: 'rent', Home: 'home' };
+const BIG_NAMES = { rent: 'Rent', home: 'Money for home' };
 
 export function emptyState() {
   return {
     v: 1,
     settings: {
       salaryMin: 20000, paydayDay: 1, ownNames: ['MOHAMMED R'],
-      transferWindowMin: 15, fixedTolerance: 0.1,
+      transferWindowMin: 15, fixedTolerance: 0.25,
       iobOpening: { amount: 0, date: null },
       categories: [...DEFAULT_CATEGORIES],
       defaults: {
+        // Guesses, not fixed amounts: the real payment replaces the guess once made.
         fixed: [
           { id: 'rent', name: 'Rent', amount: 6800, kind: 'rent' },
           { id: 'home', name: 'Money for home', amount: 9000, kind: 'home' },
-          { id: 'petrol', name: 'Petrol', amount: 1875, kind: 'petrol' },
         ],
         shock: 500, savings: 0,
       },
@@ -39,17 +42,30 @@ export function emptyState() {
   };
 }
 
+/** Bring older saved data up to date: petrol is daily spending now, money for home is a big payment. */
+export function migrate(state) {
+  const s = { ...emptyState(), ...structuredClone(state) };
+  const noPetrol = (xs) => (xs || []).filter((f) => f.kind !== 'petrol');
+  s.settings.defaults.fixed = noPetrol(s.settings.defaults.fixed);
+  s.months = s.months.map((m) => ({ ...m, fixed: noPetrol(m.fixed) }));
+  s.settings.categories = s.settings.categories.filter((c) => c !== 'Home');
+  if (s.settings.fixedTolerance < 0.25) s.settings.fixedTolerance = 0.25;
+  return s;
+}
+
 const uid = () => Math.random().toString(36).slice(2, 10);
 const keyOf = (t) => [t.bank, t.dir, t.amount, t.ref || t.time || '', t.date].join('|');
 
-/** Read raw SMS texts into the state. Duplicates are skipped; unknown texts go to `unread`. */
-export function ingest(state, texts, source, now = Date.now()) {
+/** Read raw messages into the state. Each item is a string, or { text, date, time, ref } when the
+ *  arrival time is known (Supabase rows). Duplicates are skipped; unknown texts go to `unread`. */
+export function ingest(state, items, source, now = Date.now()) {
   const s = structuredClone(state);
   const seen = new Set(s.txns.map(keyOf));
   const seenUnread = new Set(s.unread.map((u) => u.raw));
   let added = 0;
-  for (const raw of texts) {
-    const p = parseSms(raw);
+  for (const item of items) {
+    const raw = typeof item === 'string' ? item : item.text;
+    const p = parseSms(raw, typeof item === 'string' ? {} : item);
     if (!p) {
       if (raw && raw.trim() && !seenUnread.has(raw.trim())) {
         s.unread.push({ id: uid(), raw: raw.trim(), at: now });
@@ -65,6 +81,16 @@ export function ingest(state, texts, source, now = Date.now()) {
   }
   s.txns.sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
   return { state: s, added };
+}
+
+/** Salary entered by hand (no bank SMS): records it and opens the month's payday plan. */
+export function addSalary(state, { amount, date }) {
+  const s = structuredClone(state);
+  const id = uid();
+  s.txns.push({ id, bank: 'Salary', dir: 'credit', amount, payee: 'Salary', date, time: null, ref: null,
+    balance: null, method: 'MANUAL', kind: 'salary', source: 'manual', at: Date.now() });
+  s.txns.sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  return startMonth(s, id);
 }
 
 /** Add a hand-entered spend (cash etc). */
@@ -137,25 +163,52 @@ export function startMonth(state, salaryTxnId) {
   const firstMove = s.txns.find((t) => t.bank === 'Federal' && t.dir === 'debit' && t.date >= sal.date && k.get(t.id).kind === 'transfer');
   const debts = s.ious.filter((i) => i.dir === 'iOwe' && !i.settled)
     .map((i) => ({ iouId: i.id, name: s.people.find((p) => p.id === i.personId)?.name || 'Someone', amount: i.amount }));
-  const fixed = base.fixed.map((f) => ({ ...f }));
+  const fixed = base.fixed.filter((f) => f.kind !== 'petrol').map((f) => {
+    const paid = prev ? paidFor(s, prev, 'fixedId', f.id) : 0;
+    return { ...f, amount: paid || f.amount };
+  });
   const month = {
     id: uid(), salaryTxnId, start: sal.date, salary: sal.amount, fixed, debts,
     shock: base.shock || 0, savings: base.savings || 0, moveToIob: firstMove?.amount ?? 0, confirmed: false,
   };
-  month.moveToIob ||= month.salary - sumPlanned({ ...month, fixed: fixed.filter((f) => f.kind !== 'rent' && f.kind !== 'home'), debts: [] });
+  month.moveToIob ||= month.salary - (+month.shock || 0) - (+month.savings || 0);
   s.months.push(month);
   return s;
 }
 
 const sum = (xs, f = (x) => x) => xs.reduce((a, x) => a + f(x), 0);
-export const sumPlanned = (m) => sum(m.fixed, (f) => +f.amount || 0) + sum(m.debts, (d) => +d.amount || 0) + (+m.shock || 0) + (+m.savings || 0);
 export const monthEnd = (state, m) => nextPayday(m.start, state.settings.paydayDay);
 export const currentMonth = (state, today) => [...state.months].reverse().find((m) => m.start <= today) || null;
 export const inMonth = (state, m, t) => t.date >= m.start && t.date < monthEnd(state, m);
+/** What has actually been paid this month towards one big payment or debt. */
+const paidFor = (state, m, field, id) => sum(state.txns.filter((t) => t[field] === id && inMonth(state, m, t)), (t) => t.amount);
 
-/** How much a txn takes out of (or puts back into) the living money. Petrol is handled separately. */
+/** Money set aside this month: each big payment and debt at its real amount once paid (its guess until then), plus shock fund and savings. */
+export function reserved(state, m) {
+  return sum(m.fixed, (f) => paidFor(state, m, 'fixedId', f.id) || +f.amount || 0)
+    + sum(m.debts, (d) => paidFor(state, m, 'iouId', d.iouId) || +d.amount || 0)
+    + (+m.shock || 0) + (+m.savings || 0);
+}
+
+/** Quick-adds tagged Rent or Home pay that big payment, so they don't count as daily spending. */
+export function linkBigPayments(state) {
+  const s = structuredClone(state);
+  for (const t of s.txns) {
+    const kind = BIG_KINDS[t.category];
+    if (!kind || t.kind || t.dir !== 'debit') continue;
+    const m = s.months.find((m) => inMonth(s, m, t));
+    if (!m) continue;
+    let item = m.fixed.find((f) => f.kind === kind);
+    if (!item) { item = { id: kind + '-' + m.id, name: BIG_NAMES[kind], amount: 0, kind }; m.fixed.push(item); }
+    t.kind = 'fixed';
+    t.fixedId = item.id;
+  }
+  return s;
+}
+
+/** How much a txn takes out of (or puts back into) the living money. */
 function livingEffect(info, t) {
-  if (info.kind === 'spend' || info.kind === 'lend') return info.category === 'Petrol' ? 0 : t.amount;
+  if (info.kind === 'spend' || info.kind === 'lend') return t.amount;
   if (info.kind === 'income' || info.kind === 'repaid') return -t.amount;
   return 0; // salary, transfer, fixed, debt, shock, ignore
 }
@@ -166,19 +219,13 @@ export function monthSummary(state, today) {
   const end = monthEnd(state, month);
   const k = classify(state);
   const txns = state.txns.filter((t) => inMonth(state, month, t));
-  const living = month.salary - sumPlanned(month);
-  const petrolPlan = sum(month.fixed.filter((f) => f.kind === 'petrol'), (f) => +f.amount);
-  const isPetrol = (t) => { const i = k.get(t.id); return i.kind === 'spend' && i.category === 'Petrol'; };
+  const living = month.salary - reserved(state, month);
 
   const byDay = {};
   for (const t of txns) byDay[t.date] = (byDay[t.date] || 0) + livingEffect(k.get(t.id), t);
-  const petrolBefore = sum(txns.filter((t) => isPetrol(t) && t.date < today), (t) => t.amount);
-  const petrolAll = sum(txns.filter((t) => isPetrol(t) && t.date <= today), (t) => t.amount);
-  const overBefore = Math.max(0, petrolBefore - petrolPlan);
-  const overToday = Math.max(0, petrolAll - petrolPlan) - overBefore;
 
-  const spentBefore = sum(Object.entries(byDay).filter(([d]) => d < today), ([, v]) => v) + overBefore;
-  const spentToday = (byDay[today] || 0) + overToday;
+  const spentBefore = sum(Object.entries(byDay).filter(([d]) => d < today), ([, v]) => v);
+  const spentToday = byDay[today] || 0;
   const daysLeft = Math.max(1, daysBetween(today, end));
   const base = (living - spentBefore) / daysLeft;
   const remaining = living - spentBefore - spentToday;
@@ -187,7 +234,7 @@ export function monthSummary(state, today) {
   // runway: last 7 days' pace projected forward
   const span = Math.min(7, daysBetween(month.start, today) + 1);
   const from = addDays(today, -(span - 1));
-  const windowSpent = sum(Object.entries(byDay).filter(([d]) => d >= from && d <= today), ([, v]) => v) + Math.max(0, petrolAll - petrolPlan);
+  const windowSpent = sum(Object.entries(byDay).filter(([d]) => d >= from && d <= today), ([, v]) => v);
   const avg = Math.round(Math.max(0, windowSpent) / span * 100) / 100;
   const daysCovered = avg > 0 ? remaining / avg : Infinity;
   const runOut = Number.isFinite(daysCovered) ? addDays(today, Math.max(0, Math.floor(daysCovered))) : null;
@@ -207,7 +254,7 @@ export function monthSummary(state, today) {
   }
 
   return {
-    month, end, living, petrolPlan, petrolSpent: petrolAll, spentBefore, spentToday,
+    month, end, living, spentBefore, spentToday,
     daysLeft, base, safeToday: base - spentToday, remaining, tomorrow, runway, strip, dailyPlan,
   };
 }
@@ -221,25 +268,25 @@ export function canAfford(summary, amount) {
 // ---------- suggestions & warnings ----------
 const paidIds = (state, month, field) => new Set(state.txns.filter((t) => inMonth(state, month, t) && t[field]).map((t) => t[field]));
 
-/** "Is this rent?" — an unpaid fixed cost or debt within the tolerance of this debit. */
+/** "Is this rent?" — the unpaid big payment or debt whose guess is closest to this debit, within the tolerance. */
 export function fixedSuggestion(state, month, txn) {
   if (!month || txn.dir !== 'debit' || txn.kind) return null;
   const tol = state.settings.fixedTolerance;
-  const close = (a) => Math.abs(txn.amount - a) <= a * tol;
   const paidF = paidIds(state, month, 'fixedId');
-  const f = month.fixed.find((f) => f.kind !== 'petrol' && !paidF.has(f.id) && close(+f.amount));
-  if (f) return { type: 'fixed', id: f.id, name: f.name, amount: +f.amount };
   const paidD = paidIds(state, month, 'iouId');
-  const d = month.debts.find((d) => !paidD.has(d.iouId) && close(+d.amount));
-  if (d) return { type: 'debt', id: d.iouId, name: d.name, amount: +d.amount };
-  return null;
+  const options = [
+    ...month.fixed.filter((f) => !paidF.has(f.id)).map((f) => ({ type: 'fixed', id: f.id, name: f.name, amount: +f.amount })),
+    ...month.debts.filter((d) => !paidD.has(d.iouId)).map((d) => ({ type: 'debt', id: d.iouId, name: d.name, amount: +d.amount })),
+  ].filter((o) => o.amount > 0 && Math.abs(txn.amount - o.amount) <= o.amount * tol);
+  options.sort((a, b) => Math.abs(txn.amount - a.amount) - Math.abs(txn.amount - b.amount));
+  return options[0] || null;
 }
 
 export function unpaidItems(state, month) {
   const paidF = paidIds(state, month, 'fixedId');
   const paidD = paidIds(state, month, 'iouId');
   return [
-    ...month.fixed.filter((f) => f.kind !== 'petrol' && !paidF.has(f.id)).map((f) => f.name),
+    ...month.fixed.filter((f) => !paidF.has(f.id)).map((f) => f.name),
     ...month.debts.filter((d) => !paidD.has(d.iouId)).map((d) => d.name),
   ];
 }
@@ -290,13 +337,10 @@ export function monthReview(state, month) {
   const byPayee = {};
   for (const t of spends) byPayee[t.payee || '—'] = (byPayee[t.payee || '—'] || 0) + t.amount;
   const topPayees = Object.entries(byPayee).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  const paidF = paidIds(state, month, 'fixedId');
-  const fixedActual = month.fixed.map((f) => ({
-    name: f.name, planned: +f.amount,
-    actual: f.kind === 'petrol' ? sum(spends.filter((t) => k.get(t.id).category === 'Petrol'), (t) => t.amount)
-      : sum(txns.filter((t) => t.fixedId === f.id), (t) => t.amount),
-    paid: f.kind === 'petrol' || paidF.has(f.id),
-  }));
+  const fixedActual = month.fixed.map((f) => {
+    const actual = paidFor(state, month, 'fixedId', f.id);
+    return { name: f.name, planned: +f.amount, actual, paid: actual > 0 };
+  });
   const shockUsed = state.shock.log.filter((l) => l.date >= month.start && l.date < monthEnd(state, month));
   return { byCat, topPayees, fixedActual, shockUsed, txns, kinds: k };
 }

@@ -11,6 +11,17 @@ const ddMonYY = (d, mon, y) => `${y.length === 2 ? '20' + y : y}-${MONTHS[mon.to
 
 const READERS = [
   {
+    // From the iPhone quick-add button: PAISA|amount|category, optionally |note and |2026-12-10 10:45:12.
+    // With no date in the line, the time it reached Supabase is used (passed in as `when`).
+    // Spaces around the | are allowed (easy to slip in when typing on the phone).
+    re: /^\s*PAISA\s*\|\s*([\d,]+(?:\.\d+)?)\s*\|\s*([^|]+?)\s*(?:\|\s*(?:([^|]*?)\s*\|\s*)?(?:(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?))?\s*)?$/i,
+    read: (m, when) => {
+      const date = m[4] || when.date, time = m[5] ? m[5].slice(0, 5) : when.time || null;
+      return { bank: 'Quick', dir: 'debit', amount: num(m[1]), payee: clean(m[3] || '') || clean(m[2]),
+        date, time, ref: m[4] ? `${m[4]} ${m[5]}` : when.ref || null, balance: null, method: 'QUICK', category: clean(m[2]) };
+    },
+  },
+  {
     // Your a/c XXXXX97 debited for payee REAL TASTY for Rs. 170.00 on 2026-12-03, ref 106493650xxx.
     re: /debited for payee (.+?) for Rs\.?\s*([\d,]+(?:\.\d+)?) on (\d{4}-\d{2}-\d{2}),?\s*ref\s*(\w+).*IOB/is,
     read: (m) => ({ bank: 'IOB', dir: 'debit', amount: num(m[2]), payee: clean(m[1]), date: m[3],
@@ -36,14 +47,16 @@ const READERS = [
   },
 ];
 
-/** Returns a transaction object, or null if no reader understands the text. Never throws. */
-export function parseSms(text) {
+/** Returns a transaction object, or null if no reader understands the text. Never throws.
+ *  `when` ({date, time, ref}) dates a quick-add line that has no date of its own. */
+export function parseSms(text, when = {}) {
   if (typeof text !== 'string' || !text.trim()) return null;
+  const t0 = text.trim();
   for (const r of READERS) {
-    const m = text.match(r.re);
+    const m = t0.match(r.re);
     if (m) {
-      const t = r.read(m);
-      if (Number.isFinite(t.amount) && t.amount > 0) return t;
+      const t = r.read(m, when);
+      if (Number.isFinite(t.amount) && t.amount > 0 && t.date) return t;
     }
   }
   return null;

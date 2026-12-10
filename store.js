@@ -1,13 +1,15 @@
 // Paisa — storage. Local copy first (instant, offline), Supabase backup + SMS inbox when signed in.
 import { CONFIG } from './config.js';
-import { emptyState, ingest } from './engine.js';
+import { emptyState, ingest, migrate } from './engine.js';
 
 const KEY = 'paisa.v1';
 
 export function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...emptyState(), ...JSON.parse(raw) };
+    if (raw) {
+      return migrate(JSON.parse(raw));
+    }
   } catch { /* corrupted or blocked storage: start fresh */ }
   return emptyState();
 }
@@ -67,13 +69,20 @@ export async function sync(state) {
     if (!sb || !(await currentEmail())) return { state, added: 0 };
 
     const { data: remote } = await sb.from('paisa_state').select('data, updated_at').eq('id', 1).maybeSingle();
-    if (remote && remote.updated_at > (state.updatedAt || 0)) state = { ...emptyState(), ...remote.data };
+    if (remote && remote.updated_at > (state.updatedAt || 0)) state = migrate(remote.data);
 
     const { data: rows, error } = await sb.from('sms_inbox').select('id, body, received_at').order('id');
     if (error) throw error;
     let added = 0;
     if (rows?.length) {
-      ({ state, added } = ingest(state, rows.map((r) => r.body), 'shortcut'));
+      // Date each row by when it reached Supabase, in this phone's local time (quick-adds carry no date of their own).
+      const pad = (n) => String(n).padStart(2, '0');
+      const items = rows.map((r) => {
+        const d = new Date(r.received_at);
+        return { text: r.body, ref: 'sb' + r.id,
+          date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+      });
+      ({ state, added } = ingest(state, items, 'shortcut'));
     }
     state = saveLocal(state);
     const { error: upErr } = await sb.from('paisa_state').upsert({ id: 1, data: state, updated_at: state.updatedAt });
